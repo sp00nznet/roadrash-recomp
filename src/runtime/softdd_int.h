@@ -10,7 +10,9 @@ typedef struct Surf {
     IDirectDrawSurface3Vtbl* v3;         /* the same object as IDirectDrawSurface2/3 */
     LONG      refs;
     DWORD     caps;
-    int       w, h, pitch, bpp;
+    int       w, h, pitch, bpp;          /* the pixels it really has */
+    int       k, ox;                     /* the race's screen (raster.c): k pixels to the game's
+                                          * one, and ox of the game's pixels more on each side */
     uint32_t  rmask, gmask, bmask, amask;    /* 16 and 32 bits; 8 is palettized */
     uint8_t*  bits;
     HBITMAP   hbm;
@@ -43,4 +45,8 @@ typedef struct {
 
 Surf* softdd_surf(void* iface);          /* any of a surface's interfaces -> the surface */
 DD*   softdd_dd(void);
+extern int softdd_raster;                /* the lock is the rasteriser's, which knows k and ox */
+/* raster.c: k and ox for a new primary of w x h x bpp */
+extern int raster_k, raster_wide;
+int   raster_scale(int w, int h, int bpp, int* ox);
 

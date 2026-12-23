@@ -116,7 +116,10 @@ if (-not (Test-Path (Join-Path $Toolkit 'tools\lift\lift32.py'))) {
 $need = @(@('the multi-module loader (modules32)', 'runtime\native32\modules32.c', 'native32_modules_map'),
           @('the presenter (runtime/present)', 'cmake\pcrecomp_present.cmake', 'pcrecomp_present'),
           @('the virtual cursor placed by the host (branch roadrash)', 'runtime\native32\dinput32.c', 'native32_input_cursor'),
-          @('RegFlushKey in the private registry (branch roadrash)', 'runtime\native32\reg32.c', 'reg_FlushKey'))
+          @('RegFlushKey in the private registry (branch roadrash)', 'runtime\native32\reg32.c', 'reg_FlushKey'),
+          @('a pointer of the title''s own in the presenter (branch roadrash)', 'runtime\present\present.h', '(*cursor)(void)'),
+          @('the controller on the window''s desktop (branch roadrash)', 'runtime\present\pad.c', 'GetThreadDesktop'),
+          @('PAUSE on a controller (branch roadrash)', 'runtime\present\pad.c', '"PAUSE"'))
 function Missing { @($need | Where-Object {
   $f = Join-Path $Toolkit $_[1]
   -not ((Test-Path $f) -and (Select-String -Path $f -Pattern $_[2] -SimpleMatch -Quiet)) } | ForEach-Object { $_[0] }) }

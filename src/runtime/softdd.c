@@ -18,8 +18,8 @@
  * every surface is a top-down RGB565 DIB section in host memory, which the
  * guest can Lock and write (flat memory: a host pointer is a guest pointer)
  * and which GDI can draw text into (GetDC). A Flip, or a write to a primary
- * without a back buffer, presents the front buffer: StretchDIBits into the
- * game's window, and/or raw frames piped to ffmpeg for --record.
+ * without a back buffer, presents the front buffer: to the player's window
+ * (window.c), and/or raw frames piped to ffmpeg for --record.
  *
  * The vtables are the SDK's own C declarations (CINTERFACE), so every method
  * has the signature and the stdcall purge the game was compiled against;
@@ -38,10 +38,9 @@
 
 #include "softdd.h"
 #include "softdd_int.h"
-#include "present/present.h"
+#include "window.h"
 
 int         softdd_headless;
-int         softdd_presenter;   /* pcrecomp's presenter has the window (window.c) */
 const char* softdd_record;               /* --record out.mp4, or NULL */
 int         softdd_stop_after;           /* --frames N: exit after N presents */
 volatile LONG softdd_frames;
@@ -76,6 +75,7 @@ static struct Surf* as_surf(void* p) {
 }
 
 static DD* g_dd;
+int softdd_raster;
 Surf* softdd_surf(void* iface) { return as_surf(iface); }
 DD* softdd_dd(void) { return g_dd; }
 static int g_bpp = 16;                   /* the display mode's depth: new surfaces get it */
@@ -154,6 +154,7 @@ static Surf* surf_new(int w, int h, DWORD caps) {
     s->caps = caps;
     s->w = w;
     s->h = h;
+    s->k = 1;
     s->bpp = g_bpp;
     if (s->bpp == 16) s->rmask = 0xF800, s->gmask = 0x07E0, s->bmask = 0x001F;
     if (g_new_fmt && g_new_fmt->dwRGBBitCount) {
@@ -294,27 +295,6 @@ static void pace(void) {
     next.QuadPart = (ahead > 0 ? next.QuadPart : t.QuadPart) + f.QuadPart / hz;
 }
 
-/* To pcrecomp's presenter (window.c): the game's window taken over at the
- * first frame, the picture scaled on the GPU. 0 if it drew nothing. */
-static int show(Surf* s) {
-    static uint32_t pal[256];
-    PALETTEENTRY* e = screen_palette();
-    if (s->bpp == 8)
-        for (int i = 0; i < 256; i++)
-            pal[i] = e ? (uint32_t)e[i].peRed << 16 | (uint32_t)e[i].peGreen << 8 | e[i].peBlue : (uint32_t)i * 0x010101u;
-    present_frame f = { s->bits, s->w, s->h, s->bpp, s->pitch, pal, 0, 0 };
-    /* The game's floating point is the game's: whatever Direct3D leaves in the
-     * x87 and SSE control words is put back. */
-    unsigned int fp = _control87(0, 0);
-    int r = present_show(g_dd->hwnd, &f);
-    if (_control87(0, 0) != fp) {
-        static int said;
-        if (!said++) fprintf(stderr, "[softdd] the presenter changed the FPU control word: %08X -> %08X, put back\n", fp, _control87(0, 0));
-        _control87(fp, 0xFFFFFFFFu);
-    }
-    return r;
-}
-
 static void present(Surf* s) {
     pace();
     LONG n = InterlockedIncrement(&softdd_frames);
@@ -326,14 +306,7 @@ static void present(Surf* s) {
         if (!g_rec) record_open(s->w, s->h);
         record_frame(s);
     }
-    if (!softdd_headless && g_dd && g_dd->hwnd && !(softdd_presenter && show(s))) {
-        RECT rc;
-        HDC dc = GetDC(g_dd->hwnd);
-        GetClientRect(g_dd->hwnd, &rc);
-        StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, s->w, s->h, s->bits,
-                      bmi_of(s), DIB_RGB_COLORS, SRCCOPY);
-        ReleaseDC(g_dd->hwnd, dc);
-    }
+    if (!softdd_headless) window_frame(s, screen_palette());
     if (softdd_stop_after && n >= softdd_stop_after) {
         fprintf(stderr, "[softdd] %ld frames: stopping (--frames)\n", n);
         softdd_finish();
@@ -350,27 +323,6 @@ static void maybe_present(Surf* s) {
     if ((s->caps & DDSCAPS_PRIMARYSURFACE) && !s->back) present(s);
 }
 
-/* The game's window was made for a fullscreen mode: a popup, sized by the
- * mode change. Windowed without the presenter (--classic), it gets a caption
- * and a client area of 85% of the screen's height, once; with the presenter
- * the window is the presenter's. */
-static void fit_window(DD* d) {
-    static int placed;
-    RECT wa;
-    if (softdd_headless || softdd_presenter || !d->hwnd || !d->w || placed) return;
-    placed = 1;
-    SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
-    int ch = (wa.bottom - wa.top) * 85 / 100;
-    if (ch < d->h) ch = d->h;
-    RECT r = { 0, 0, ch * d->w / d->h, ch };
-    DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
-    SetWindowLongA(d->hwnd, GWL_STYLE, style);
-    SetWindowLongA(d->hwnd, GWL_EXSTYLE, 0);
-    AdjustWindowRect(&r, style, FALSE);
-    SetWindowPos(d->hwnd, HWND_NOTOPMOST, 64, 64, r.right - r.left, r.bottom - r.top,
-                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-}
-
 /* ------------------------------------------------------------- blits */
 
 static int clip_rect(RECT* d, RECT* s, int dw, int dh) {
@@ -382,7 +334,14 @@ static int clip_rect(RECT* d, RECT* s, int dw, int dh) {
     return d->right > d->left && d->bottom > d->top;
 }
 
+/* The game's pixels -> the surface's own. */
+static void to_own(const Surf* s, RECT* r) {
+    r->left = (r->left + s->ox) * s->k, r->right = (r->right + s->ox) * s->k;
+    r->top *= s->k, r->bottom *= s->k;
+}
+
 static void blit(Surf* dst, RECT dr, Surf* src, RECT sr, int keyed, DWORD lo, DWORD hi) {
+    to_own(dst, &dr), to_own(src, &sr);
     int dw = dr.right - dr.left, dh = dr.bottom - dr.top;
     int sw = sr.right - sr.left, sh = sr.bottom - sr.top;
     if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return;
@@ -446,6 +405,7 @@ static void blit(Surf* dst, RECT dr, Surf* src, RECT sr, int keyed, DWORD lo, DW
 }
 
 static void fill(Surf* s, RECT r, uint16_t c) {
+    to_own(s, &r);
     if (r.left < 0) r.left = 0;
     if (r.top < 0) r.top = 0;
     if (r.right > s->w) r.right = s->w;
@@ -460,7 +420,7 @@ static void fill(Surf* s, RECT r, uint16_t c) {
     }
 }
 
-static RECT full(Surf* s) { RECT r = { 0, 0, s->w, s->h }; return r; }
+static RECT full(Surf* s) { RECT r = { -s->ox, 0, s->w / s->k - s->ox, s->h / s->k }; return r; }
 
 /* ------------------------------------------------------------- surface */
 
@@ -591,8 +551,16 @@ static HRESULT WINAPI s_GetColorKey(IDirectDrawSurface* This, DWORD f, LPDDCOLOR
     return DD_OK;
 }
 static HRESULT WINAPI s_GetDC(IDirectDrawSurface* This, HDC* out) {
-    if (!SELF->hdc) SELF->hdc = CreateCompatibleDC(NULL);
+    if (!SELF->hdc) {
+        XFORM x = { (FLOAT)SELF->k, 0, 0, (FLOAT)SELF->k, (FLOAT)(SELF->ox * SELF->k), 0 };
+        SELF->hdc = CreateCompatibleDC(NULL);
+        if (SELF->k > 1 || SELF->ox) { SetGraphicsMode(SELF->hdc, GM_ADVANCED); SetWorldTransform(SELF->hdc, &x); }
+    }
     SelectObject(SELF->hdc, SELF->hbm);
+    /* GDI picks the index nearest a colour from the bitmap's own table: today's
+     * palette, not the one of the day the surface was made (the dash's green
+     * and red gaps came out navy and grey). */
+    if (SELF->bpp == 8) SetDIBColorTable(SELF->hdc, 0, 256, bmi8(1, 1)->bmiColors);
     *out = SELF->hdc;
     return DD_OK;
 }
@@ -614,9 +582,9 @@ static void fill_desc(Surf* s, LPDDSURFACEDESC d) {
     memset(d, 0, size);
     d->dwSize = size;
     d->dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT;
-    d->dwWidth = s->w;
-    d->dwHeight = s->h;
-    d->lPitch = s->pitch;
+    d->dwWidth = s->w / s->k - 2 * s->ox;
+    d->dwHeight = s->h / s->k;
+    d->lPitch = s->k == 1 && !s->ox || softdd_raster ? s->pitch : (LONG)(d->dwWidth * (s->bpp / 8));
     d->ddsCaps.dwCaps = s->caps;
     if (s->back) { d->dwFlags |= DDSD_BACKBUFFERCOUNT; d->dwBackBufferCount = 1; }
     surf_pixfmt(s, &d->ddpfPixelFormat);
@@ -633,6 +601,17 @@ static HRESULT WINAPI s_Lock(IDirectDrawSurface* This, LPRECT r, LPDDSURFACEDESC
     (void)f; (void)e;
     fill_desc(SELF, d);
     d->dwFlags |= DDSD_LPSURFACE;
+    if ((SELF->k > 1 || SELF->ox) && !softdd_raster) {
+        /* The game's own screenshot key reads the screen: a copy at the game's size.
+         * ponytail: read only, what is written into it is lost; nothing writes. */
+        static uint8_t* copy;
+        copy = (uint8_t*)realloc(copy, d->lPitch * d->dwHeight);
+        for (DWORD y = 0; y < d->dwHeight; y++)
+            for (DWORD x = 0; x < d->dwWidth; x++)
+                copy[y * d->lPitch + x] = SELF->bits[y * SELF->k * SELF->pitch + (x + SELF->ox) * SELF->k];
+        d->lpSurface = copy + (r ? r->top * d->lPitch + r->left : 0);
+        return DD_OK;
+    }
     d->lpSurface = SELF->bits + (r ? r->top * SELF->pitch + r->left * (SELF->bpp / 8) : 0);
     return DD_OK;
 }
@@ -794,15 +773,20 @@ static HRESULT WINAPI d_CreateSurface(IDirectDraw* This, LPDDSURFACEDESC d, LPDI
     Surf* s;
     if (caps & DDSCAPS_PRIMARYSURFACE) {
         int w = SELF->w ? SELF->w : 640, h = SELF->h ? SELF->h : 480;
+        int back = (d->dwFlags & DDSD_BACKBUFFERCOUNT) && d->dwBackBufferCount, ox = 0;
+        int k = back ? raster_scale(w, h, g_bpp, &ox) : 1, lw = w, lh = h;
+        w = (w + 2 * ox) * k, h *= k;
         s = surf_new(w, h, caps | DDSCAPS_FRONTBUFFER | DDSCAPS_VISIBLE | DDSCAPS_VIDEOMEMORY);
-        if ((d->dwFlags & DDSD_BACKBUFFERCOUNT) && d->dwBackBufferCount) {
+        s->k = k, s->ox = ox;
+        if (back) {
             if (d->dwBackBufferCount > 1)
                 fprintf(stderr, "[softdd] %lu back buffers asked, 1 made\n", d->dwBackBufferCount);
             s->back = surf_new(w, h, (caps & ~(DDSCAPS_PRIMARYSURFACE | DDSCAPS_FRONTBUFFER))
                                      | DDSCAPS_BACKBUFFER | DDSCAPS_VIDEOMEMORY);
+            s->back->k = k, s->back->ox = ox;
         }
         SELF->primary = s;
-        fprintf(stderr, "[softdd] primary %dx%d%s\n", w, h, s->back ? " + back buffer" : "");
+        fprintf(stderr, "[softdd] primary %dx%d%s, %dx%d pixels\n", lw, lh, s->back ? " + back buffer" : "", w, h);
     } else {
         if ((d->dwFlags & (DDSD_WIDTH | DDSD_HEIGHT)) != (DDSD_WIDTH | DDSD_HEIGHT)) {
             fprintf(stderr, "[softdd] CreateSurface flags 0x%lX caps 0x%lX: no size\n", d->dwFlags, caps);
@@ -914,7 +898,6 @@ static HRESULT WINAPI d_SetCooperativeLevel(IDirectDraw* This, HWND w, DWORD f) 
     SELF->hwnd = w;
     SELF->coop = f;
     fprintf(stderr, "[softdd] SetCooperativeLevel(%p, 0x%lX): windowed instead\n", (void*)w, f);
-    fit_window(SELF);
     return DD_OK;
 }
 static HRESULT WINAPI d_SetDisplayMode(IDirectDraw* This, DWORD w, DWORD h, DWORD bpp) {
@@ -924,7 +907,6 @@ static HRESULT WINAPI d_SetDisplayMode(IDirectDraw* This, DWORD w, DWORD h, DWOR
     SELF->w = (int)w;
     SELF->h = (int)h;
     SELF->bpp = (int)bpp;
-    fit_window(SELF);
     return DD_OK;
 }
 /* A real vblank wait paced the game at the monitor's refresh. */

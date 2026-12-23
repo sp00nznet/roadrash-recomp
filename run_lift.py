@@ -35,6 +35,9 @@ from rebase import MODULES                                 # noqa: E402
 
 WORK = os.path.join(_HERE, 'work')
 OUT = os.path.join(_HERE, 'src', 'recomp', 'gen')
+# Lifted as lifted_XXXXXXXX: the sub_ of that name is src/runtime/raster.c's,
+# which wraps it (the race drawn at more pixels and wider).
+HOOKS = {0x0040FF40, 0x0044C800, 0x0044D300}
 
 
 def lift_module(name, split):
@@ -136,6 +139,9 @@ def lift_module(name, split):
             except Exception as e:                  # noqa: BLE001 -- counted, not hidden
                 body = '/* ERROR %s: %s */\nvoid %s(void) { }\n' % (fname, e, fname)
                 errors += 1
+            if addr in HOOKS:
+                assert body.count('void %s(void)' % fname) == 1, 'hook %s' % fname
+                body = body.replace('void %s(void)' % fname, 'void lifted_%08X(void)' % addr)
             for m in re.findall(r'UNIMPLEMENTED: (\w+)', body):   # lifted as a no-op: says so
                 unimpl[m] = unimpl.get(m, 0) + 1
             chunk.append((body, addr, fname))

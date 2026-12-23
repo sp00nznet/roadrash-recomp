@@ -31,6 +31,8 @@ add_executable(roadrash
   src/runtime/host.c
   src/runtime/softdd.c
   src/runtime/avi.c
+  src/runtime/raster.c
+  src/runtime/window.c
   ${PCRECOMP}/runtime/native32/native32.c
   ${PCRECOMP}/runtime/native32/modules32.c
   ${PCRECOMP}/runtime/native32/regbox32.c
@@ -60,9 +62,9 @@ target_compile_definitions(roadrash PRIVATE RECOMP_RETADDR=0u _CRT_SECURE_NO_WAR
 target_link_options(roadrash PRIVATE /BASE:0x70000000 /FIXED:NO /DYNAMICBASE:NO
                               /NXCOMPAT /LARGEADDRESSAWARE /STACK:0x40000
                               /MANIFESTUAC:NO)
-set_source_files_properties(src/runtime/host.c src/runtime/softdd.c src/runtime/avi.c PROPERTIES COMPILE_OPTIONS "/W3")
+set_source_files_properties(src/runtime/host.c src/runtime/softdd.c src/runtime/avi.c src/runtime/raster.c src/runtime/window.c PROPERTIES COMPILE_OPTIONS "/W3")
 pcrecomp_present(roadrash)
-target_link_libraries(roadrash PRIVATE user32 gdi32 shell32 kernel32 advapi32 winmm ole32 uuid dxguid psapi dsound ddraw vfw32 version comctl32)
+target_link_libraries(roadrash PRIVATE user32 gdi32 shell32 kernel32 advapi32 winmm ole32 uuid dxguid psapi dsound ddraw vfw32 version comctl32 comdlg32)
 
 option(RR_TRACE "record a ring buffer of lifted function entries" OFF)
 if(RR_TRACE)

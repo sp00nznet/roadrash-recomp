@@ -16,6 +16,7 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commdlg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,16 +26,18 @@
 #include "softdd.h"
 #include "softdd_int.h"
 #include "avi.h"
+#include "window.h"
 #include "present/present.h"
-
-/* The presenter is linked for softdd (show()); its window is not used yet. */
-present_hooks present_title = { "Road Rash" };
 
 #define EXE_BASE 0x00400000u
 static BOOL CALLBACK find_window(HWND w, LPARAM out);
 /* The window's own style: IsWindowVisible is false for every window of a run
  * started over SSH, whose window station is never on a screen. */
 static int shown(HWND w) { return (GetWindowLongA(w, GWL_STYLE) & WS_VISIBLE) != 0; }
+
+/* Input comes from us, not from Windows: from the player's window (window.c),
+ * which is on another desktop than the game's, or from a script. */
+static int g_synth;
 
 static native32_module_t g_mods[] = {
     { "ROADRASH.EXE", 0x00400000u },
@@ -46,11 +49,138 @@ static DWORD g_watchdog_s;
 
 #define ARG(n) MEM32(g_esp + 4 + 4 * (n))
 
-/* Error boxes: logged, answered OK, never shown (a box on --headless's
- * private desktop would wait forever). */
+/* ---- the game's dialogs: loading and saving, yes or no, the network's -----
+ * Windows' own, over the main window; that one is where the player can't see
+ * it (window.c). So each runs on a thread of the player's desktop, owned by the
+ * player's window and centered on it. The game's thread stands still for it,
+ * as good as in the original, whose window a dialog disabled. */
+static int g_windowed;
+static __declspec(thread) int t_dlg;          /* a dialog's thread: its input is Windows' own */
+static __declspec(thread) HHOOK t_dlg_hook;
+typedef struct { int kind; void* a; void* b; void* c; UINT d; INT_PTR r; } dlg_job;
+enum { DLG_BOX, DLG_MSG };
+
+static BOOL dlg_center(HWND w, int cx, int cy) {
+    RECT o;
+    GetWindowRect((HWND)present_window(), &o);
+    return SetWindowPos(w, NULL, (o.left + o.right - cx) / 2, (o.top + o.bottom - cy) / 2, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+static LRESULT CALLBACK dlg_cbt(int code, WPARAM wp, LPARAM lp) {
+    static __declspec(thread) HWND done;
+    RECT r;
+    if (code == HCBT_ACTIVATE && (HWND)wp != done && GetWindow((HWND)wp, GW_OWNER) == (HWND)present_window()) {
+        GetWindowRect(done = (HWND)wp, &r);
+        dlg_center(done, r.right - r.left, r.bottom - r.top);
+    }
+    return CallNextHookEx(t_dlg_hook, code, wp, lp);
+}
+/* The game centers its dialogs on a screen of 640x480. */
+static BOOL WINAPI de_MoveWindow(HWND w, int x, int y, int cx, int cy, BOOL paint) {
+    if (t_dlg && !(GetWindowLongA(w, GWL_STYLE) & WS_CHILD)) return dlg_center(w, cx, cy);
+    return MoveWindow(w, x, y, cx, cy, paint);
+}
+static void dlg_run(dlg_job* j) {
+    HWND own = t_dlg ? (HWND)present_window() : (HWND)(uintptr_t)MEM32(0x4753DC);
+    switch (j->kind) {
+    case DLG_BOX: j->r = DialogBoxParamA((HINSTANCE)j->a, MAKEINTRESOURCEA(j->d), own, (DLGPROC)j->b, (LPARAM)j->c); break;
+    case DLG_MSG: j->r = MessageBoxA(own, (char*)j->a, (char*)j->b, j->d); break;
+    }
+}
+/* Messages sent to the game's windows are taken, posted ones wait their turn. */
+static void dlg_wait(HANDLE h) {
+    while (MsgWaitForMultipleObjects(1, &h, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1) {
+        MSG m;
+        PeekMessageA(&m, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+    CloseHandle(h);
+}
+static DWORD WINAPI dlg_thread(LPVOID a) {
+    HDESK d = OpenDesktopA("Default", 0, FALSE, GENERIC_ALL);
+    t_dlg = 1;
+    if (!d || !SetThreadDesktop(d)) { fprintf(stderr, "[dialog] no way to the desktop (%lu)\n", GetLastError()); return 0; }
+    t_dlg_hook = SetWindowsHookExA(WH_CBT, dlg_cbt, NULL, GetCurrentThreadId());
+    dlg_run((dlg_job*)a);
+    UnhookWindowsHookEx(t_dlg_hook);
+    return 0;
+}
+static INT_PTR dlg(dlg_job j) {
+    if (!g_windowed || !present_window()) { dlg_run(&j); return j.r; }
+    HANDLE t = CreateThread(NULL, 0, dlg_thread, &j, 0, NULL);
+    if (!t) return j.r;
+    dlg_wait(t);
+    return j.r;
+}
+static INT_PTR WINAPI de_DialogBoxParamA(HINSTANCE h, LPCSTR id, HWND own, DLGPROC p, LPARAM l) {
+    dlg_job j = { DLG_BOX, h, (void*)p, (void*)l, (UINT)(uintptr_t)id, -1 };
+    printf("[dialog] %u\n", j.d);
+    return t_dlg ? DialogBoxParamA(h, id, own, p, l) : dlg(j);   /* one over another: on its thread already */
+}
+/* The file dialogs are the shell's, which starts threads of its own, on this
+ * process's desktop, and never hears back from them on another one: picking a
+ * file hung. So they run in a process of their own, `roadrash --file-dialog
+ * <mapping>`, on the player's desktop, with the request and the answer in the
+ * mapping. */
+typedef struct { int save, ok; HWND own; DWORD flags; char filter[256], ext[16], dir[MAX_PATH], file[MAX_PATH]; } file_ask;
+static int file_dialog(const char* arg) {
+    file_ask* k = (file_ask*)MapViewOfFile((HANDLE)(uintptr_t)strtoul(arg, NULL, 16), FILE_MAP_WRITE, 0, 0, sizeof *k);
+    if (!k) return 1;
+    OPENFILENAMEA f = { sizeof f };
+    f.hwndOwner = k->own;
+    f.lpstrFilter = k->filter, f.lpstrDefExt = k->ext, f.lpstrFile = k->file, f.nMaxFile = sizeof k->file;
+    f.Flags = k->flags;
+    f.lpstrInitialDir = k->dir;
+    k->ok = k->save ? GetSaveFileNameA(&f) : GetOpenFileNameA(&f);
+    return 0;
+}
+static BOOL ask_file(OPENFILENAMEA* f, int save) {
+    char exe[MAX_PATH], cmd[MAX_PATH + 48];
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    STARTUPINFOA si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    if (!g_windowed || !present_window()) {   /* a script has nobody to ask */
+        printf("[dialog] file: none, no window\n");
+        return FALSE;
+    }
+    HANDLE m = CreateFileMappingA(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, sizeof(file_ask), NULL);
+    file_ask* k = m ? (file_ask*)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, sizeof *k) : NULL;
+    if (!k) return FALSE;
+    k->save = save;
+    k->own = (HWND)present_window();
+    k->flags = f->Flags & ~(OFN_ENABLEHOOK | OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE);   /* the hook only centers it */
+    for (size_t i = 0; f->lpstrFilter && i < sizeof k->filter - 2; i++)
+        if (!(k->filter[i] = f->lpstrFilter[i]) && !f->lpstrFilter[i + 1]) break;
+    printf("[dialog] %s \"%s\" (%s), flags %lX\n", save ? "save" : "open", k->filter, k->filter + strlen(k->filter) + 1, k->flags);
+    if (f->lpstrDefExt) lstrcpynA(k->ext, f->lpstrDefExt, sizeof k->ext);
+    lstrcpynA(k->dir, g_game_dir, sizeof k->dir);   /* the current one is the CD's, from the game's disc check */
+    lstrcpynA(k->file, f->lpstrFile, sizeof k->file);
+    GetModuleFileNameA(NULL, exe, sizeof exe);
+    snprintf(cmd, sizeof cmd, "\"%s\" --file-dialog %lx", exe, (unsigned long)(uintptr_t)m);
+    si.lpDesktop = "winsta0\\default";
+    BOOL ok = CreateProcessA(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    if (ok) {
+        AllowSetForegroundWindow(pi.dwProcessId);
+        CloseHandle(pi.hThread);
+        dlg_wait(pi.hProcess);
+        ok = k->ok && strlen(k->file) < f->nMaxFile;
+        if (ok) strcpy(f->lpstrFile, k->file);
+    }
+    printf("[dialog] file: %s\n", ok ? f->lpstrFile : "none");
+    UnmapViewOfFile(k);
+    CloseHandle(m);
+    return ok;
+}
+static BOOL WINAPI de_GetOpenFileNameA(OPENFILENAMEA* f) { return ask_file(f, 0); }
+static BOOL WINAPI de_GetSaveFileNameA(OPENFILENAMEA* f) { return ask_file(f, 1); }
+
+/* Boxes: the player's to answer. In a scripted run logged and answered OK (Yes),
+ * as one on the private desktop would wait forever. */
 static void shim_MessageBoxA(void) {
-    fprintf(stderr, "[messagebox] %s: %s\n", (char*)(uintptr_t)ARG(2), (char*)(uintptr_t)ARG(1));
-    g_eax = IDOK;
+    dlg_job j = { DLG_MSG, (void*)(uintptr_t)ARG(1), (void*)(uintptr_t)ARG(2), NULL, ARG(3), IDOK };
+    fprintf(stderr, "[messagebox] %s: %s\n", (char*)j.b, (char*)j.a);
+    if (!g_windowed) j.r = (j.d & 15) == MB_YESNO || (j.d & 15) == MB_YESNOCANCEL ? IDYES : IDOK;
+    else if (t_dlg) j.r = MessageBoxA((HWND)(uintptr_t)ARG(0), (char*)j.a, (char*)j.b, j.d);
+    else j.r = dlg(j);
+    g_eax = (uint32_t)j.r;
     g_esp += 4 + 4 * 4;
 }
 
@@ -509,6 +639,34 @@ static DWORD WINAPI fps_thread(LPVOID unused) {
     }
 }
 
+/* --fps also logs when a race starts and ends, and what the player does in it
+ * (0x4B7ED0, a bit per action: docs/STATUS.md).
+ * --autoride: in a race the game's own AI rides the player's bike, as in its
+ * attract mode (0x4753C8 is the flag that mode sets). For scripted tests.
+ * --speed N: the race's clock (QueryPerformanceCounter) runs N times as fast. */
+static int g_autoride;
+static DWORD WINAPI race_thread(LPVOID unused) {
+    uint32_t did = 0;
+    (void)unused;
+    for (int was = 0;; Sleep(g_autoride ? 50 : 10)) {
+        int race = MEM32(0x466680) != 0;
+        if (g_autoride && race) MEM8(0x4753C8) = 1;
+        else if (g_autoride && was) MEM8(0x4753C8) = 0;
+        if (race && !g_autoride && MEM32(0x4B7ED0) != did) printf("[ride] %05x\n", did = MEM32(0x4B7ED0));
+        if (race != was) printf("[race] %s\n", race ? "started" : "ended");
+        was = race;
+    }
+}
+static int g_speed = 1;
+static BOOL WINAPI de_QueryPerformanceCounter(LARGE_INTEGER* t) {
+    static LARGE_INTEGER t0;
+    QueryPerformanceCounter(t);
+    if (g_speed == 1) return TRUE;
+    if (!t0.QuadPart) t0 = *t;
+    t->QuadPart = t0.QuadPart + (t->QuadPart - t0.QuadPart) * g_speed;
+    return TRUE;
+}
+
 /* The input script: what a player does, at set times.
  *   --key VK@S         a key pressed (100 ms) at S seconds
  *   --hold VK@S:D      a key held for D seconds
@@ -532,13 +690,13 @@ static int g_nin;
  * brake and wheel there, and a posted message never reaches that state. */
 static volatile LONG g_keydown[256];
 static SHORT WINAPI de_GetAsyncKeyState(int vk) {
-    return (SHORT)((vk >= 0 && vk < 256 && g_keydown[vk]) ? 0x8000 : 0) | (g_nin ? 0 : GetAsyncKeyState(vk));
+    return (SHORT)((vk >= 0 && vk < 256 && g_keydown[vk]) ? 0x8000 : 0) | (g_synth && !t_dlg ? 0 : GetAsyncKeyState(vk));
 }
 static SHORT WINAPI de_GetKeyState(int vk) {
-    return (SHORT)((vk >= 0 && vk < 256 && g_keydown[vk]) ? 0x8000 : 0) | (g_nin ? 0 : GetKeyState(vk));
+    return (SHORT)((vk >= 0 && vk < 256 && g_keydown[vk]) ? 0x8000 : 0) | (g_synth && !t_dlg ? 0 : GetKeyState(vk));
 }
 static BOOL WINAPI de_GetKeyboardState(PBYTE k) {
-    if (!g_nin) return GetKeyboardState(k);
+    if (!g_synth || t_dlg) return GetKeyboardState(k);
     for (int i = 0; i < 256; i++) k[i] = g_keydown[i] ? 0x80 : 0;
     return TRUE;
 }
@@ -549,7 +707,7 @@ static BOOL WINAPI de_GetKeyboardState(PBYTE k) {
 static HWND WINAPI de_GetFocus(void) {
     HWND r = GetFocus();
     static int n;
-    if (g_nin && softdd_frames && softdd_dd()) {   /* the sim only: the shell has its own idea */
+    if (g_synth && !t_dlg && softdd_frames && softdd_dd()) {   /* the sim only: the shell has its own idea */
         if (n++ < 5) printf("[focus] %p, the sim's window %p\n", (void*)r, (void*)softdd_dd()->hwnd);
         r = softdd_dd()->hwnd;
     }
@@ -569,7 +727,11 @@ static HHOOK WINAPI de_SetWindowsHookExA(int id, HOOKPROC fn, HINSTANCE mod, DWO
 }
 static BOOL WINAPI de_UnhookWindowsHookEx(HHOOK h) { g_kbd_hook = 0; return UnhookWindowsHookEx(h); }
 static void key_hook(const MSG* m) {
-    if (g_nin && g_kbd_hook && (m->message == WM_KEYDOWN || m->message == WM_KEYUP)) {
+    if (!g_synth || (m->message != WM_KEYDOWN && m->message != WM_KEYUP)) return;
+    BYTE k[256];                /* TranslateMessage's Shift, for the names typed at a save */
+    de_GetKeyboardState(k);
+    SetKeyboardState(k);
+    if (g_kbd_hook) {
         uint32_t a[3] = { HC_ACTION, (uint32_t)m->wParam, (uint32_t)m->lParam };
         native32_call_guest(g_kbd_hook, 3, a);
     }
@@ -679,6 +841,72 @@ static DWORD WINAPI input_thread(LPVOID unused) {
     }
     return 0;
 }
+
+/* ---- the player's window (window.c) ---------------------------------------
+ * Its thread is on the player's desktop, and a window can't be sent messages
+ * from another desktop: a thread on the game's own hands them on. */
+static struct { int kind, a, b, c; } g_hand[256];
+static volatile LONG g_hand_in, g_hand_out;
+static HANDLE g_hand_ev;
+void host_input(int kind, int a, int b, int c) {
+    LONG i = g_hand_in;                            /* one writer: the window's thread */
+    if (i - g_hand_out >= 256) return;
+    g_hand[i & 255].kind = kind, g_hand[i & 255].a = a, g_hand[i & 255].b = b, g_hand[i & 255].c = c;
+    InterlockedExchange(&g_hand_in, i + 1);
+    SetEvent(g_hand_ev);
+}
+static void hand_mouse(HWND w, int x, int y, int now) {
+    static int was;
+    static HWND held;                              /* a drag stays with the window it began in */
+    static const struct { int bit; UINT down, up; WPARAM mk; } b[] = {
+        { 1, WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON }, { 2, WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON },
+        { 4, WM_MBUTTONDOWN, WM_MBUTTONUP, MK_MBUTTON } };
+    POINT p = { x, y }, s = p;
+    WPARAM mk = 0;
+    if (!w) return;
+    ClientToScreen(w, &s);
+    native32_input_cursor(s.x, s.y);
+    HWND c = held ? held : ChildWindowFromPointEx(w, p, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
+    if (!c) c = w;
+    if (c != w) MapWindowPoints(w, c, &p, 1);
+    for (int i = 0; i < 3; i++) if (now & b[i].bit) mk |= b[i].mk;
+    PostMessageA(c, WM_MOUSEMOVE, mk, MAKELPARAM(p.x, p.y));
+    for (int i = 0; i < 3; i++)
+        if ((now ^ was) & b[i].bit) PostMessageA(c, now & b[i].bit ? b[i].down : b[i].up, mk, MAKELPARAM(p.x, p.y));
+    if (g_fps && now != was) printf("[mouse] %d,%d buttons %d -> %p (%ld,%ld)\n", x, y, now, (void*)c, p.x, p.y);
+    held = now ? c : NULL;
+    was = now;
+}
+static DWORD WINAPI hand_thread(LPVOID unused) {
+    (void)unused;
+    for (;;) {
+        WaitForSingleObject(g_hand_ev, INFINITE);
+        for (; g_hand_out != g_hand_in; InterlockedIncrement(&g_hand_out)) {
+            int i = g_hand_out & 255;
+            HWND w = NULL;
+            EnumWindows(find_window, (LPARAM)&w);
+            if (g_hand[i].kind == HOST_MOUSE) { hand_mouse(w, g_hand[i].a, g_hand[i].b, g_hand[i].c); continue; }
+            GUITHREADINFO gi = { sizeof gi };
+            post_key(w && GetGUIThreadInfo(GetWindowThreadProcessId(w, NULL), &gi) && gi.hwndFocus ? gi.hwndFocus : w,
+                     (WORD)g_hand[i].a, g_hand[i].b);
+        }
+    }
+}
+/* The pointer: the game counts ShowCursor and sets the shapes; Windows shows
+ * neither on a desktop nobody sees. */
+static volatile LONG g_cursor_count;
+static HCURSOR volatile g_cursor_shape;
+static int WINAPI de_ShowCursor(BOOL on) { return g_cursor_count = ShowCursor(on); }
+static HCURSOR WINAPI de_SetCursor(HCURSOR c) { g_cursor_shape = c; return SetCursor(c); }
+void* host_cursor(void) {
+    return g_cursor_count < 0 || MEM32(0x466680) ? NULL : g_cursor_shape ? (void*)g_cursor_shape : (void*)LoadCursor(NULL, IDC_ARROW);
+}
+void host_quit(void) {
+    undo_cd();
+    fflush(NULL);
+    ExitProcess(0);
+}
+
 static int add_input(int kind, const char* a) {
     if (g_nin >= 64) return 0;
     double at = 0, d = 0.1;
@@ -733,17 +961,24 @@ static int host_main(int argc, char** argv) {
     const char* disc = "cd\\disc";   /* the player's disc, unpacked (tools/disc.py) */
     char cd_letter = 0;
     char tail[2048] = "";
-    int run = 0;
+    if (argc == 3 && !strcmp(argv[1], "--file-dialog")) return file_dialog(argv[2]);
+    int run = 0, classic = 0, windowed = 1;
     setvbuf(stderr, NULL, _IONBF, 0);
     setvbuf(stdout, NULL, _IONBF, 0);
     for (int i = 1; i < argc; i++) {
         int rc;
-        if (!strcmp(argv[i], "--headless") && (rc = native32_headless()) >= 0) return rc;
+        if (!strcmp(argv[i], "--headless")) windowed = 0;
+        else if (!strcmp(argv[i], "--classic")) classic = 1;
+        /* the game's own windows are on a private desktop either way (window.c) */
+        else if (!strcmp(argv[i], "--run") && (rc = native32_headless()) >= 0) return rc;
     }
+    window_settings(classic);
     for (int i = 1; i < argc; i++) {
         int n = recomp_trace_arg(argc, argv, i);
         if (n) { i += n - 1; continue; }
+        if (present_arg(argc, argv, &i)) continue;
         if (!strcmp(argv[i], "--run")) run = 1;
+        else if (!strcmp(argv[i], "--classic")) ;   /* above */
         else if (!strcmp(argv[i], "--headless")) softdd_headless = 1;
         else if (!strcmp(argv[i], "--game") && i + 1 < argc) game = argv[++i];
         else if (!strcmp(argv[i], "--rebased") && i + 1 < argc) work = argv[++i];
@@ -776,6 +1011,10 @@ static int host_main(int argc, char** argv) {
             if (!add_input(IN_FIRE, argv[++i])) { fprintf(stderr, "--fire wants S[:D]\n"); return 1; }
         }
         else if (!strcmp(argv[i], "--fps")) g_fps = 1;
+        else if (!strcmp(argv[i], "--autoride")) g_autoride = 1;
+        else if (!strcmp(argv[i], "--speed") && i + 1 < argc) { g_speed = atoi(argv[++i]); if (g_speed < 1) g_speed = 1; }
+        else if (!strcmp(argv[i], "--res") && i + 1 < argc) { int k = atoi(argv[++i]); raster_k = k >= 4 ? 4 : k >= 2 ? 2 : 1; }
+        else if (!strcmp(argv[i], "--wide") && i + 1 < argc) raster_wide = atoi(argv[++i]) != 0;
         else if (!strcmp(argv[i], "--windows") && i + 1 < argc) g_windows_s = strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--native-trace")) native32_trace_native = 1;
         else if (!strcmp(argv[i], "--callbacks")) native32_trace_callbacks = 1;
@@ -785,10 +1024,11 @@ static int host_main(int argc, char** argv) {
                 strcat_s(tail, sizeof tail, argv[i]);
             }
         } else {
-            printf("usage: roadrash [--run] [--game game] [--rebased work\\rebased] [--disc cd\\disc] [--cd-drive R]\n"
+            printf("usage: roadrash [--run] [--classic] [--fullscreen] [--windowed] [--scale sharp|smooth|crt|nearest|integer] [--no-pad]\n"
+                   "          [--game game] [--rebased work\\rebased] [--disc cd\\disc] [--cd-drive R]\n"
                    "          [--watchdog S] [--headless] [--shot S FILE.bmp] [--fps] [--windows S]\n"
                    "          [--key VK@S] [--hold VK@S:D] [--look DX,DY@S] [--fire S:D] [--click X,Y@S] [--type TEXT@S] [--scroll X,Y@S] [--button ID@S]\n"
-                   "          [--native-trace] [--callbacks] [-- guest arguments]\n");
+                   "          [--res 1|2|4] [--wide 0|1] [--autoride] [--speed N] [--native-trace] [--callbacks] [-- guest arguments]\n");
             recomp_trace_help();
             return argv[i][1] == 'h' || argv[i][2] == 'h' ? 0 : 1;
         }
@@ -837,6 +1077,13 @@ static int host_main(int argc, char** argv) {
         native32_redirect("AddFontResourceA", (void*)de_AddFontResourceA);
         native32_redirect("RemoveFontResourceA", (void*)de_RemoveFontResourceA);
         native32_redirect("GetKeyboardState", (void*)de_GetKeyboardState);
+        native32_redirect("ShowCursor", (void*)de_ShowCursor);
+        native32_redirect("SetCursor", (void*)de_SetCursor);
+        native32_redirect("DialogBoxParamA", (void*)de_DialogBoxParamA);
+        native32_redirect("MoveWindow", (void*)de_MoveWindow);
+        native32_redirect("GetOpenFileNameA", (void*)de_GetOpenFileNameA);
+        native32_redirect("GetSaveFileNameA", (void*)de_GetSaveFileNameA);
+        if (g_speed > 1) native32_redirect("QueryPerformanceCounter", (void*)de_QueryPerformanceCounter);
         native32_redirect("ExitProcess", (void*)de_ExitProcess);
         /* The installer's keys, served to the game from work\registry.reg:
          * nothing is written to the real registry. */
@@ -866,11 +1113,19 @@ static int host_main(int argc, char** argv) {
     if (!SetCurrentDirectoryA(g_game_dir)) { fprintf(stderr, "cannot enter %s\n", g_game_dir); return 1; }
     if (g_watchdog_s) CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
     if (g_shots) CloseHandle(CreateThread(NULL, 0, shot_thread, NULL, 0, NULL));
+    if (g_autoride || g_fps) CloseHandle(CreateThread(NULL, 0, race_thread, NULL, 0, NULL));
     if (g_fps) CloseHandle(CreateThread(NULL, 0, fps_thread, NULL, 0, NULL));
     if (g_windows_s) CloseHandle(CreateThread(NULL, 0, windows_thread, NULL, 0, NULL));
+    g_windowed = windowed;
+    g_synth = windowed || g_nin;
+    if (g_synth) native32_input_synthetic(1);
+    if (windowed) {
+        g_hand_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+        CloseHandle(CreateThread(NULL, 0, hand_thread, NULL, 0, NULL));
+        window_open();
+    }
     if (g_nin) {
         qsort(g_in, g_nin, sizeof g_in[0], by_time);
-        native32_input_synthetic(1);
         CloseHandle(CreateThread(NULL, 0, input_thread, NULL, 0, NULL));
     }
     if (!native32_attach_imports(EXE_BASE)) return 1;
