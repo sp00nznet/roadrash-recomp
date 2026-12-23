@@ -42,8 +42,8 @@ build.cmd                    # build\roadrash.exe
 build\roadrash.exe --run
 ```
 
-Until its changes reach main, this needs pcrecomp branch `roadrash`;
-`Setup.cmd` checks for them.
+This needs an up-to-date pcrecomp `main` (23 December 2026 or later); Setup
+checks, and says so if yours is older.
 
 ## Playing
 

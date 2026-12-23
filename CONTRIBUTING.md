@@ -5,7 +5,7 @@
   anyway.
 - Screenshots come from the game's own surface (`--shot`), never from the screen.
 - No IDA or other commercial tools; pcrecomp's own pipeline only.
-- Fixes that help other recomps go to pcrecomp (branch `roadrash`), not here.
+- Fixes that help other recomps go to pcrecomp, not here.
 
 Before a pull request:
 
