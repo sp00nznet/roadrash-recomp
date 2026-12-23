@@ -123,15 +123,17 @@ present_hooks present_title = {
 /* ---- */
 
 void window_settings(int classic) {
-    present_load_settings();
     g_classic = classic;
-    if (classic) {   /* the game as it was: its own 640x480, whole pixels, no pad of ours */
+    if (classic) {   /* the game as it was: its own 640x480, whole pixels, no pad of ours; settings apart */
         raster_k = 1, raster_wide = 0, g_pad = 0;
-        g_present.scale = PRESENT_INTEGER;
+        present_title.section = "classic";
+        present_title.scale = PRESENT_INTEGER;
         present_title.menu = NULL;
         present_title.shape_w = 4, present_title.shape_h = 3;
+        present_load_settings();
         return;
     }
+    present_load_settings();
     int k = present_ini_int("race", "scale", 2);
     raster_k = k >= 4 ? 4 : k >= 2 ? 2 : 1;
     raster_wide = present_ini_int("race", "wide", 1) != 0;

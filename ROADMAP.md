@@ -1,12 +1,8 @@
 # Roadmap
 
-1. Finish a race: the finish line, the results screen, and back to the menu.
-   Then Big Game mode with a save and a load.
-2. Check the sound by ear or by capture: the effects, the MIDI race music and
-   the streamed menu music.
-3. The other default keys (brake, punch, kick, right), and a gamepad through
-   the game's own `joyGetPosEx` path.
-4. The other four courses, and the 320x240 race mode (`HiRes`).
-5. The presenter's window: scaling and full screen on a real desktop.
-6. Merge pcrecomp branch `roadrash` into main.
-7. Multiplayer, which is switched off for now.
+1. Someone plays it: by hand, with the sound on, on a real GPU and controller.
+2. Win a race and reach level 2; buy a bike.
+3. Ask about an unsaved game when the window is closed.
+4. Merge pcrecomp branch `roadrash` into main.
+5. Make 2560x1920 faster (the rasterizer runs on one core).
+6. Multiplayer, which is switched off for now.

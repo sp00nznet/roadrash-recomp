@@ -6,12 +6,13 @@ on [pcrecomp](https://github.com/sp00nznet/pcrecomp)'s `native32` runtime.
 DirectDraw is softdd, a software DirectDraw. No emulator, and the binary is not
 patched.
 
-![In a race in The City](docs/img/race-after.png)
+![The Pacific Highway, 16:9 at 1704x960](docs/img/pacific-wide.png)
 
 ## Status
 
-**Work in progress. It boots through the intro and the menus into a Thrash Mode
-race, and the bike drives and steers.** See **[docs/STATUS.md](docs/STATUS.md)**.
+**Playable, unreleased.** All five courses run to the finish line, Big Game mode
+races, pays out, saves and loads, and the three race resolutions work. Nobody
+has listened to the sound yet, and every test ran on a VM. See **[docs/STATUS.md](docs/STATUS.md)**.
 
 | Module | Base | Functions | What it is |
 |---|---|---|---|
@@ -41,11 +42,44 @@ build.cmd                    # build\roadrash.exe
 build\roadrash.exe --run
 ```
 
-Until its changes reach main, this needs pcrecomp branch `roadrash`
-(`native32_input_cursor`, and `RegFlushKey` in the private registry).
+Until its changes reach main, this needs pcrecomp branch `roadrash`;
+`Setup.cmd` checks for them.
 
-The default keys seen working are Up (throttle), Left (steer) and any key or
-click to skip a video. `--headless` runs the game on a desktop of its own,
+## Playing
+
+| | Keyboard (the game's defaults) | Controller |
+|---|---|---|
+| Accelerate, brake | Up, Down | right, left trigger |
+| Turn | Left, Right | left stick, D-pad |
+| Lean left, right | Home, Page Up | left, right bumper |
+| Nitro | N | B |
+| Kick, backhand, swing | Enter, Space, Insert | A, Y, X |
+| Get off the bike | D | press the left stick |
+| Pause | Pause | Start |
+| Leave the race (it asks; again for yes) | Escape | Back |
+| The menus | the mouse | right stick, press it to click |
+
+The numeric keypad works too, and Restroom > Configure Input changes the keys.
+`controller.ini` (F10 > Edit controller.ini) says which key each part of the
+controller presses. Saves are made in the Restroom, in Big Game mode.
+
+The window belongs to [pcrecomp's presenter](https://github.com/sp00nznet/pcrecomp/blob/main/docs/PRESENT.md):
+**F11** is fullscreen, **F12** the scaling, **F9** vivid color and **F10** the
+settings, kept in `roadrash.ini`. The game has its own F10 (it changes the
+dashboard), which is the first line of that menu.
+
+**The race is drawn sharper and wider than in 1996**, by the game's own
+renderer: 1280x960 instead of 640x480 and 16:9 instead of 4:3 (more road at the
+sides, nothing stretched). F10 has 640x480 and 2560x1920 as well, and turns the
+widescreen off; both count from the next race. The textures, bikes and dashboard
+are the game's own, so they are as coarse as they were. The menus and videos stay
+640x480. `--classic` starts the original look: 640x480, 4:3, whole pixels.
+
+![The original 640x480 beside the 16:9 race](docs/img/classic-and-wide.png)
+
+## For testing
+
+`--headless` runs the game on a desktop of its own,
 `--watchdog S` stops it after S seconds, `--shot S FILE.bmp` saves the game's
 own frame, and `--click X,Y@S`, `--key VK@S` and `--hold VK@S:D` script input.
 `--help` lists the rest.

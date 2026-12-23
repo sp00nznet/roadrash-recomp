@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- 2026-12-23: a window of the player's own: F11 fullscreen, F12 scaling, F9
+  vivid color, F10 settings, `roadrash.ini`. `--classic` is the original look.
+- The race is drawn at 1280x960 or 2560x1920 and in 16:9 by the game's own
+  renderer.
+- An Xbox controller, remappable in `controller.ini`.
+- Loading, saving and the game's other dialogs open over the window.
+- Fixed: the gap figure on the dashboard was nearly black. It is red behind and
+  green ahead.
+- All five courses finished; Big Game mode, a save and a load; both 320x240
+  modes; `Setup.cmd` end to end.
 - 2026-12-22: first lift and boot. `ROADRASH.EXE` (Visual C++ 4, linker 3.0):
   3,243 functions, 0 lift errors, 0 unresolved imports, built at /O1 on the
   netlab farm.
