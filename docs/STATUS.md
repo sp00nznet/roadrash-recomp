@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-23. All runs were muted, on two netlab VMs without a GPU. The
+Updated 2026-12-23. All runs were muted, on two test VMs without a GPU. The
 window was tested on a VM's desktop, by scripted keys, mouse and controller.
 
 | | |
@@ -10,7 +10,7 @@ window was tested on a VM's desktop, by scripted keys, mouse and controller.
 | Big Game | Rider choice, street, Klub, Schmooze, Bulletin Board, the bike shop, a race with prize money, a save, and a load in a new process |
 | Race resolutions | 640x480, 320x240 and 320x240 inset, from Graphics Options |
 | Window | F9, F10, F11, F12, mouse, closing it, `--classic`, the dialogs |
-| Controller | Every default input seen in the race, through netlab's stand-in XInput |
+| Controller | Every default input seen in the race, through a stand-in XInput |
 | Speed on the VM | 60.0 ticks a second always; 53 frames a second at 640x480, 37 to 45 at 1704x960, 6.6 at 3408x1920 |
 | Sound | The meter sees a signal in the menus and the race. Not listened to |
 | Setup | `Setup.cmd -Yes -Cue` from a clean clone on a VM: 215 s, and the game it built races |
@@ -140,7 +140,6 @@ build\roadrash.exe --run --headless --watchdog 50 --fps ^
 ```
 
 The clicks skip the intro and the credits, choose Thrash Mode and The City, and
-skip the start video. `tools/box.sh` runs this on a test VM, in a scheduled task
-of the logged-on session, because the menus draw in `WM_PAINT` and a program
-started over SSH never gets one. `--windowed` in the arguments shows the
-player's window there, and `STEPS=` plays netlab's steps against it.
+skip the start video. On a remote machine, start it from the
+logged-on session (a scheduled task does): the menus draw in `WM_PAINT`, and a
+program started over SSH never gets one.
