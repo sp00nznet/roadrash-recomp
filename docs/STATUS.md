@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-23. All runs were muted, on two test VMs without a GPU. The
+Updated 2026-12-25. All runs were muted, on two test VMs without a GPU. The
 window was tested on a VM's desktop, by scripted keys, mouse and controller.
 
 | | |
@@ -13,7 +13,7 @@ window was tested on a VM's desktop, by scripted keys, mouse and controller.
 | Controller | Every default input seen in the race, through a stand-in XInput |
 | Speed on the VM | 60.0 ticks a second always; 53 frames a second at 640x480, 37 to 45 at 1704x960, 6.6 at 3408x1920 |
 | Sound | The meter sees a signal in the menus and the race. Not listened to |
-| Setup | `Setup.cmd -Yes -Cue` from a clean clone on a VM: 215 s, and the game it built races |
+| Setup | `Setup.cmd` from a clean clone on a VM, with pcrecomp main of 2026-12-25 (`ff7c315`) and a folder holding the `.cue` and `.bin`: 165 s, and the game it built rode The City to the finish |
 | Lift | 3,243 functions, 0 errors, nothing unimplemented, 33 files |
 
 A Big Game race: 11th place, 70 dollars, and $800 has become $870.

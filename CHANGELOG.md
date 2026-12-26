@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 2026-12-25: Setup takes an `.iso`, or a folder with an image in it.
+  `launcher/launcher.json` for the recomp launcher.
 - 2026-12-23: a window of the player's own: F11 fullscreen, F12 scaling, F9
   vivid color, F10 settings, `roadrash.ini`. `--classic` is the original look.
 - The race is drawn at 1280x960 or 2560x1920 and in 16:9 by the game's own
