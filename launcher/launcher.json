@@ -1,0 +1,17 @@
+{
+  "title": "Road Rash",
+  "repo": "sp00nznet/roadrash-recomp",
+  "accent": "#e0662a",
+  "note": {
+    "default": "The build takes a few minutes and about 2 GB. Python (with pefile and capstone) and the Visual Studio 2022 Build Tools (about 3 GB) are installed if they are missing. Choose the drive of your Road Rash CD for Windows 95, or the folder holding its .cue and .bin files, its .iso, or the CD's own files."
+  },
+  "game": {
+    "name": "Road Rash (Windows 95 CD)",
+    "files": ["ROADRASH/ROADRASH.EXE|*.cue|*.iso"]
+  },
+  "sources": [{ "repo": "sp00nznet/pcrecomp", "ref": "main", "dir": "pcrecomp" }],
+  "setup": {
+    "default": ["cmd", "/c", "Setup.cmd", "-Yes", "-Disc", "{game}"]
+  },
+  "play": "Road Rash.lnk"
+}

@@ -11,8 +11,9 @@ patched.
 ## Status
 
 **Playable, unreleased.** All five courses run to the finish line, Big Game mode
-races, pays out, saves and loads, and the three race resolutions work. Nobody
-has listened to the sound yet, and every test ran on a VM. See **[docs/STATUS.md](docs/STATUS.md)**.
+races, pays out, saves and loads, and the three race resolutions work. All of
+it was done by script, on test machines without a graphics card: nobody has
+played it by hand or listened to it yet. See **[docs/STATUS.md](docs/STATUS.md)**.
 
 | Module | Base | Functions | What it is |
 |---|---|---|---|
@@ -23,13 +24,14 @@ answers "not there" for the modem, the COM ports and Winsock.
 
 ## Build
 
-You need your own Road Rash disc for Windows 95: the CD, its files, or a
-BIN/CUE. This repository contains no game files and no generated source.
+You need your own Road Rash disc for Windows 95: the CD, its files, or an
+image of it (`.cue` with its `.bin`, or `.iso`). This repository contains no game
+files and no generated source.
 
 Double-click `Setup.cmd`. It checks the tools (Python, pefile, capstone, Visual
-Studio 2022 C++) and finds the disc or asks for it (`-Disc E:\` or `-Cue
-<file.cue>`). It copies `ROADRASH\` to `game\`, lifts, builds and makes a
-shortcut. To do it by hand:
+Studio 2022 C++) and finds the disc or asks for it (`-Disc` with
+the drive, the image, or a folder with either in it). It copies `ROADRASH\` to
+`game\`, lifts, builds and makes a shortcut. To do it by hand:
 
 ```
 py -3 tools\disc.py "X:\Road Rash.cue" work\disc
@@ -83,6 +85,11 @@ are the game's own, so they are as coarse as they were. The menus and videos sta
 `--watchdog S` stops it after S seconds, `--shot S FILE.bmp` saves the game's
 own frame, and `--click X,Y@S`, `--key VK@S` and `--hold VK@S:D` script input.
 `--help` lists the rest.
+
+## Contributors
+
+See [CONTRIBUTORS.md](CONTRIBUTORS.md) for who did what, and
+[CONTRIBUTING.md](CONTRIBUTING.md) before you send something.
 
 ## License
 

@@ -9,8 +9,9 @@
 # when its output already exists (-Force redoes them). Everything goes to
 # setup.log.
 #
-#   -Disc <the CD drive, e.g. E:\>              your disc in a real drive
-#   -Cue  <the .cue of your BIN/CUE>             the disc image
+#   -Disc <the CD drive, e.g. E:\, its .cue or .iso, or a folder with
+#          the disc's files or its image in it>  your disc
+#   -Cue  <the .cue or .iso>                     the disc image
 #   -Yes                                         answer yes to every install question
 #
 # The toolkit is ..\pcrecomp (PCRECOMP overrides it), on main.
@@ -59,7 +60,7 @@ function Run($what, [string[]]$cmd) {
 
 if ($env:RECOMP_LAUNCHER -ne '1') { Clear-Host }
 Say "Road Rash: static recompilation setup" 'White'
-Say "You need your own Road Rash disc for Windows 95 (the CD, its files, or a BIN/CUE), and about 2 GB free."
+Say "You need your own Road Rash disc for Windows 95 (the CD, its files, or a .cue or .iso image), and about 2 GB free."
 
 # ---------------------------------------------------------------- tools
 Step 1 "Checking the tools"
@@ -168,10 +169,15 @@ if ((Is-RR 'cd\disc') -and (Test-Path 'game\ROADRASH.EXE') -and -not $Force) {
       if (Is-RR $l.RootDirectory.FullName) { $Disc = $l.RootDirectory.FullName; Say "  Found the disc in $Disc"; break }
     }
   }
-  if (-not $Disc -and -not $Cue -and $Yes) { Fail "no disc found. Give -Disc <folder> or -Cue <file.cue>." }
+  if (-not $Disc -and -not $Cue -and $Yes) { Fail "no disc found. Give -Disc <drive, folder, .cue or .iso>." }
   while (-not $Disc -and -not $Cue) {
-    $a = (Read-Host "  Where is your disc? Its folder (with ROADRASH\), or the .cue of a BIN/CUE").Trim('"', ' ')
-    if ($a -match '\.cue$') { $Cue = $a } else { $Disc = $a }
+    $Disc = (Read-Host "  Where is your disc? Its folder (with ROADRASH\), or its .cue or .iso").Trim('"', ' ')
+  }
+  if ($Disc -match '\.(cue|iso)$') { $Cue = $Disc; $Disc = '' }
+  # A folder holding the image (the launcher's pick): the image in it.
+  if ($Disc -and -not (Is-RR $Disc)) {
+    $img = @('*.cue', '*.iso') | ForEach-Object { Get-ChildItem $Disc -Recurse -Depth 2 -Filter $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+    if ($img) { $Cue = $img.FullName; $Disc = ''; Say "  The image: $Cue" }
   }
   if (Test-Path 'cd\disc') { Run "Removing the old disc link" @('cmd', '/d', '/c', 'rmdir', 'cd\disc') }
   if ($Cue) {
@@ -179,7 +185,7 @@ if ((Is-RR 'cd\disc') -and (Test-Path 'game\ROADRASH.EXE') -and -not $Force) {
     Run "Unpacking the disc" ($pyargs + @('tools\disc.py', $Cue, 'work\disc'))
     Run "Linking cd\disc" @('cmd', '/d', '/c', 'mklink', '/J', 'cd\disc', (Join-Path $Root 'work\disc'))
   } else {
-    if (-not (Is-RR $Disc)) { Fail "$Disc has no ROADRASH\ROADRASH.EXE. Give the disc's top folder." }
+    if (-not (Is-RR $Disc)) { Fail "$Disc has no ROADRASH\ROADRASH.EXE, and no .cue or .iso either. Choose the Road Rash disc or its image." }
     Run "Linking cd\disc -> $Disc" @('cmd', '/d', '/c', 'mklink', '/J', 'cd\disc', $Disc)
   }
   if (Test-Path 'game\ROADRASH.EXE') { Say "  game\ already holds a copy (kept: your saves are in it)." }

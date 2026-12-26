@@ -21,7 +21,7 @@ endif()
 
 set(PCRECOMP "${CMAKE_SOURCE_DIR}/../pcrecomp" CACHE PATH "pcrecomp checkout")
 # The generated C at /O1 by default (60 fps, the game's own cap, and a minute
-# to build on the farm). -DPCRECOMP_GEN_OPT=OFF -DRR_GEN_OPTIONS= for /Od.
+# to build). -DPCRECOMP_GEN_OPT=OFF -DRR_GEN_OPTIONS= for /Od.
 # The window for softdd's fullscreen modes: pcrecomp's presenter (runtime/present).
 include("${PCRECOMP}/cmake/pcrecomp_present.cmake")
 option(PCRECOMP_GEN_OPT "optimise the generated C" ON)

@@ -700,8 +700,8 @@ static BOOL WINAPI de_GetKeyboardState(PBYTE k) {
     for (int i = 0; i < 256; i++) k[i] = g_keydown[i] ? 0x80 : 0;
     return TRUE;
 }
-/* The sim reads a key only while its window has the focus (Driver's Ed did:
- * GetFocus() == its hwnd). On --headless's desktop nothing ever
+/* The sim reads a key only while its window has the focus:
+ * GetFocus() == its hwnd. On --headless's desktop nothing ever
  * takes the focus, so while an input script runs and the sim is up (softdd
  * presents), no focus is the window's. */
 static HWND WINAPI de_GetFocus(void) {
@@ -713,7 +713,7 @@ static HWND WINAPI de_GetFocus(void) {
     }
     return r;
 }
-/* The sim reads its keys in a WH_KEYBOARD hook (Driver's Ed did), which
+/* The sim reads its keys in a WH_KEYBOARD hook, which
  * Windows calls for real keyboard input only, never for the WM_KEYDOWN a
  * script posts. While a script runs, a key message the guest takes from its
  * queue is handed to that hook here, as Windows would for a real key. */

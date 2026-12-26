@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unpack the player's own Road Rash BIN/CUE into a folder, as Windows sees the disc.
+"""Unpack the player's own Road Rash image (.cue or .iso) into a folder, as Windows sees the disc.
 
 The disc is one data track of raw 2352-byte sectors (MODE2/2352, form 1: the
 2048 user bytes start at 24; MODE1/2352 discs, at 16, work too). Every file the
@@ -15,6 +15,10 @@ import sys
 
 class Disc:
     def __init__(self, cue):
+        self.sector = 2352
+        if cue.lower().endswith('.iso'):               # 2048-byte sectors, nothing around them
+            self.sector, self.user, self.f = 2048, 0, open(cue, 'rb')
+            return
         m = re.search(r'FILE\s+"([^"]+)"\s+BINARY\s+TRACK\s+01\s+MODE([12])/2352', open(cue, encoding='latin-1').read())
         if not m:
             sys.exit('%s: a first track of MODE1/2352 or MODE2/2352 is expected' % cue)
@@ -25,7 +29,7 @@ class Disc:
     def read(self, lba, size):
         out = []
         for i in range((size + 2047) // 2048):
-            self.f.seek((lba + i) * 2352 + self.user)
+            self.f.seek((lba + i) * self.sector + self.user)
             out.append(self.f.read(2048))
         return b''.join(out)[:size]
 

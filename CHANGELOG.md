@@ -13,8 +13,7 @@
 - All five courses finished; Big Game mode, a save and a load; both 320x240
   modes; `Setup.cmd` end to end.
 - 2026-12-22: first lift and boot. `ROADRASH.EXE` (Visual C++ 4, linker 3.0):
-  3,243 functions, 0 lift errors, 0 unresolved imports, built at /O1 on the
-  netlab farm.
+  3,243 functions, 0 lift errors, 0 unresolved imports, built at /O1.
 - The intro, credits, main menu, Thrash Mode track select and a race in The
   City run. Holding Up drives the bike and Left steers it.
 - Videos: the game hands its Cinepak AVIs to Windows MCI. `src/runtime/avi.c`
