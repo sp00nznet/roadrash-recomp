@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.1.0] - 2026-12-25
 
 - 2026-12-25: Setup takes an `.iso`, or a folder with an image in it.
   `launcher/launcher.json` for the recomp launcher.
